@@ -1,0 +1,478 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from degiro_api.exceptions import (
+    AccountBlockedError,
+    BadCredentialsError,
+    DegiroError,
+    InAppTotpRequiredError,
+    SessionExpiredError,
+    SmsRequiredError,
+    TotpRequiredError,
+)
+from degiro_api.models import (
+    AccountInfo,
+    CashBalance,
+    CashMovement,
+    CashOverview,
+    Position,
+    ProductInfo,
+    Session,
+)
+from degiro_cli.cli import main
+
+
+def _make_session() -> Session:
+    return Session(
+        int_account="11061182",
+        session_id="7840D022570D6C090D9E2A7BD0FA2E33.prod_dcv_ch59_3",
+        username="alice",
+        device_id="device-1",
+    )
+
+
+class FakeClient:
+    def __init__(self, *, failure: Exception | None = None) -> None:
+        self.failure = failure
+        self.calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.totp_code: str | None = None
+        self.sms_code: str | None = None
+        self.device_code: str | None = None
+        self.save_device = False
+        self._stored_session: Session | None = None
+
+    async def __aenter__(self) -> FakeClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def login(
+        self,
+        username: str,
+        password: str,
+        *,
+        save_device: bool = False,
+    ) -> None:
+        self.calls.append(
+            ("login", (username, password), {"save_device": save_device})
+        )
+        if self.failure:
+            raise self.failure
+
+    async def login_totp(self, code: str, *, save_device: bool = False) -> None:
+        self.calls.append(("login_totp", (code,), {"save_device": save_device}))
+
+    async def request_sms_code(self) -> dict[str, object]:
+        self.calls.append(("request_sms_code", (), {}))
+        return {}
+
+    async def login_sms(self, code: str, *, save_device: bool = False) -> None:
+        self.calls.append(("login_sms", (code,), {"save_device": save_device}))
+
+    async def request_in_app_token(self) -> str:
+        self.calls.append(("request_in_app_token", (), {}))
+        return "token"
+
+    async def login_in_app(self, **kwargs: object) -> None:
+        self.calls.append(("login_in_app", (), kwargs))
+
+    async def login_device(self, pass_code: str) -> None:
+        self.calls.append(("login_device", (pass_code,), {}))
+
+    def restore_session(self, username: str) -> Session | None:
+        self.calls.append(("restore_session", (username,), {}))
+        return self._stored_session
+
+    async def logout(self) -> None:
+        self.calls.append(("logout", (), {}))
+        if self.failure:
+            raise self.failure
+
+    async def get_account_info(self) -> AccountInfo:
+        self.calls.append(("get_account_info", (), {}))
+        return AccountInfo(
+            client_id=123,
+            base_currency="EUR",
+            margin_type="MARGIN",
+        )
+
+    async def get_positions(
+        self, *, include_closed: bool, with_product_info: bool
+    ) -> list[Position]:
+        self.calls.append(
+            (
+                "get_positions",
+                (),
+                {
+                    "include_closed": include_closed,
+                    "with_product_info": with_product_info,
+                },
+            )
+        )
+        return [
+            Position(
+                id="42",
+                position_type="PRODUCT",
+                size=2,
+                price=12.5,
+                value=25,
+                accrued_interest=None,
+                pl_base={"EUR": 3.5},
+                today_pl_base={},
+                portfolio_value_correction=0,
+                break_even_price=10,
+                average_fx_rate=1,
+                realized_product_pl=0,
+                realized_fx_pl=0,
+                today_realized_product_pl=0,
+                today_realized_fx_pl=0,
+                product=ProductInfo(
+                    id="42",
+                    name="Example Fund",
+                    isin="EXAMPLE",
+                    symbol="EXM",
+                    currency="EUR",
+                    category="E",
+                    product_type_id=1,
+                    contract_size=1,
+                    active=True,
+                ),
+            )
+        ]
+
+    async def get_cash(self) -> CashOverview:
+        self.calls.append(("get_cash", (), {}))
+        return CashOverview(
+            balances={
+                "EUR": CashBalance(
+                    total=100,
+                    flatex_cash=90,
+                    unsettled_cash=10,
+                )
+            },
+            total_in_base=100,
+            base_currency="EUR",
+        )
+
+    async def get_cash_movements(
+        self, from_date: object = None, to_date: object = None
+    ) -> list[CashMovement]:
+        self.calls.append(
+            ("get_cash_movements", (from_date, to_date), {})
+        )
+        return [
+            CashMovement(
+                id=1,
+                type="CASH_TRANSACTION",
+                currency="EUR",
+                date="2026-01-02T14:11:35+01:00",
+                value_date="2026-01-02",
+                description="Deposit",
+                change=100,
+                balance=CashBalance(100, 100, 0),
+            )
+        ]
+
+
+class ExpiredSessionClient(FakeClient):
+    """FakeClient whose first ``get_account_info`` call reports an expired session."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self._account_calls = 0
+
+    async def get_account_info(self) -> AccountInfo:
+        self.calls.append(("get_account_info", (), {}))
+        self._account_calls += 1
+        if self._account_calls == 1:
+            raise SessionExpiredError("Session expired. Log in again.")
+        return AccountInfo(
+            client_id=123,
+            base_currency="EUR",
+            margin_type="MARGIN",
+        )
+
+
+def install_fake(monkeypatch, client: FakeClient) -> None:
+    monkeypatch.setenv("DEGIRO_USERNAME", "alice")
+    monkeypatch.setenv("DEGIRO_PASSWORD", "not-for-output")
+    monkeypatch.setattr("degiro_cli.cli.DegiroClient", lambda: client)
+
+
+def test_login_authenticates_without_printing_credentials_or_session(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+
+    status = main(["login"])
+
+    assert status == 0
+    assert client.calls == [
+        ("login", ("alice", "not-for-output"), {"save_device": False})
+    ]
+    output = capsys.readouterr().out
+    assert "alice" in output
+    assert "not-for-output" not in output
+
+
+def test_login_save_device_option(monkeypatch) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+
+    status = main(["login", "--save-device"])
+
+    assert status == 0
+    assert client.calls == [
+        ("login", ("alice", "not-for-output"), {"save_device": True})
+    ]
+
+
+def test_login_supports_totp_challenge(monkeypatch, capsys) -> None:
+    client = FakeClient(
+        failure=TotpRequiredError("Authenticator-app TOTP code required")
+    )
+    install_fake(monkeypatch, client)
+    monkeypatch.setattr("builtins.input", lambda prompt: "123456")
+
+    status = main(["login"])
+
+    assert status == 0
+    assert client.calls[-1] == (
+        "login_totp",
+        ("123456",),
+        {"save_device": False},
+    )
+    assert "2FA" not in capsys.readouterr().out
+
+
+def test_login_supports_sms_challenge(monkeypatch) -> None:
+    client = FakeClient(failure=SmsRequiredError("SMS verification code required"))
+    install_fake(monkeypatch, client)
+    monkeypatch.setattr("builtins.input", lambda prompt: "654321")
+
+    status = main(["login"])
+
+    assert status == 0
+    assert client.calls[-2][0] == "request_sms_code"
+    assert client.calls[-1] == (
+        "login_sms",
+        ("654321",),
+        {"save_device": False},
+    )
+
+
+def test_login_supports_in_app_challenge(monkeypatch) -> None:
+    client = FakeClient(
+        failure=InAppTotpRequiredError("Degiro app approval required")
+    )
+    install_fake(monkeypatch, client)
+
+    status = main(["login"])
+
+    assert status == 0
+    assert client.calls[-2][0] == "request_in_app_token"
+    assert client.calls[-1][0] == "login_in_app"
+
+
+def test_login_supports_device_passcode_challenge(monkeypatch) -> None:
+    client = FakeClient(
+        failure=AccountBlockedError(
+            "Account requires manual action",
+            status_text="accountBlockedPassCode",
+        )
+    )
+    install_fake(monkeypatch, client)
+    monkeypatch.setattr("builtins.input", lambda prompt: "112233")
+
+    status = main(["login"])
+
+    assert status == 0
+    assert client.calls[-1] == ("login_device", ("112233",), {})
+
+
+def test_account_command_displays_read_only_account_metadata(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    status = main(["account"])
+
+    assert status == 0
+    assert client.calls[-1][0] == "get_account_info"
+    assert "EUR" in capsys.readouterr().out
+
+
+def test_portfolio_json_includes_product_details_and_uses_api_options(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    status = main(["portfolio", "--json", "--include-closed"])
+
+    assert status == 0
+    assert client.calls[-1] == (
+        "get_positions",
+        (),
+        {"include_closed": True, "with_product_info": True},
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result[0]["product"]["name"] == "Example Fund"
+
+
+def test_cash_and_movements_commands_display_api_results(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["cash"]) == 0
+    assert "100" in capsys.readouterr().out
+
+    assert main(["movements", "--from-date", "2026-01-01"]) == 0
+    output = capsys.readouterr().out
+    assert "Deposit" in output
+    assert "2026-01-02 14:11:35" in output
+    assert client.calls[-1][0] == "get_cash_movements"
+    assert client.calls[-1][1][0].isoformat() == "2026-01-01"
+
+
+def test_api_login_failure_is_reported_with_nonzero_status(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient(failure=BadCredentialsError("Invalid username or password"))
+    install_fake(monkeypatch, client)
+
+    status = main(["login"])
+
+    assert status != 0
+    captured = capsys.readouterr()
+    assert "Invalid username or password" in captured.err
+    assert "not-for-output" not in captured.out + captured.err
+
+
+def test_api_query_failure_is_reported_with_nonzero_status(
+    monkeypatch, capsys
+) -> None:
+    class FailedQueryClient(FakeClient):
+        async def get_account_info(self) -> AccountInfo:
+            raise DegiroError("account service unavailable")
+
+    client = FailedQueryClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["account"]) != 0
+    assert "account service unavailable" in capsys.readouterr().err
+
+
+def test_query_command_uses_stored_session_without_password(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+    monkeypatch.delenv("DEGIRO_PASSWORD")
+
+    status = main(["account"])
+
+    assert status == 0
+    assert client.calls == [
+        ("restore_session", ("alice",), {}),
+        ("get_account_info", (), {}),
+    ]
+    assert "EUR" in capsys.readouterr().out
+
+
+def test_query_command_without_stored_session_fails(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+    monkeypatch.delenv("DEGIRO_PASSWORD")
+
+    status = main(["account"])
+
+    assert status != 0
+    assert "run 'degiro login' first" in capsys.readouterr().err
+    assert client.calls == [("restore_session", ("alice",), {})]
+
+
+def test_query_command_fails_when_session_expired(
+    monkeypatch, capsys
+) -> None:
+    client = ExpiredSessionClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+    monkeypatch.delenv("DEGIRO_PASSWORD")
+
+    status = main(["account"])
+
+    assert status != 0
+    assert "Log in again" in capsys.readouterr().err
+    assert client.calls == [
+        ("restore_session", ("alice",), {}),
+        ("get_account_info", (), {}),
+    ]
+
+
+def test_invalid_movement_date_is_rejected_before_login(monkeypatch) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["movements", "--from-date", "not-a-date"])
+
+    assert exc_info.value.code == 2
+    assert client.calls == []
+
+
+def test_logout_restores_stored_session_and_logs_out_without_password(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    status = main(["logout"])
+
+    assert status == 0
+    assert client.calls == [
+        ("restore_session", ("alice",), {}),
+        ("logout", (), {}),
+    ]
+    assert "alice" in capsys.readouterr().out
+
+
+def test_logout_without_stored_session_reports_error(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()  # no stored session
+    install_fake(monkeypatch, client)
+
+    status = main(["logout"])
+
+    assert status != 0
+    assert client.calls == [("restore_session", ("alice",), {})]
+    assert "not logged in" in capsys.readouterr().err
+
+
+def test_logout_failure_is_reported_with_nonzero_status(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient(failure=DegiroError("logout request failed"))
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    status = main(["logout"])
+
+    assert status != 0
+    assert client.calls[-1] == ("logout", (), {})
+    assert "logout request failed" in capsys.readouterr().err
