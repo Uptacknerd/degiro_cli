@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 
 import pytest
@@ -326,6 +328,36 @@ def test_portfolio_json_includes_product_details_and_uses_api_options(
     )
     result = json.loads(capsys.readouterr().out)
     assert result[0]["product"]["name"] == "Example Fund"
+
+
+def test_portfolio_csv_includes_position_and_product_details(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    status = main(["portfolio", "--csv"])
+
+    assert status == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
+    assert rows[0]["id"] == "42"
+    assert rows[0]["size"] == "2"
+    assert rows[0]["pl_base"] == '{"EUR": 3.5}'
+    assert rows[0]["product_name"] == "Example Fund"
+    assert rows[0]["product_symbol"] == "EXM"
+
+
+def test_portfolio_rejects_multiple_output_formats(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["portfolio", "--csv", "--json"])
+
+    assert exc_info.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+    assert client.calls == []
 
 
 def test_cash_and_movements_commands_display_api_results(monkeypatch, capsys) -> None:

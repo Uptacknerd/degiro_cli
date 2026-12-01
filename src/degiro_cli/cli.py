@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import getpass
 import json
 import os
@@ -21,6 +22,7 @@ from degiro_api.exceptions import (
     SmsRequiredError,
     TotpRequiredError,
 )
+from degiro_api.models import Position
 
 
 def _iso_date(value: str) -> date:
@@ -79,7 +81,19 @@ def _build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="remember this device and skip future 2FA where supported",
         )
-        if command is not login:
+        if command is portfolio:
+            output_format = command.add_mutually_exclusive_group()
+            output_format.add_argument(
+                "--json",
+                action="store_true",
+                help="print results as JSON",
+            )
+            output_format.add_argument(
+                "--csv",
+                action="store_true",
+                help="print portfolio positions as CSV",
+            )
+        elif command is not login:
             command.add_argument(
                 "--json",
                 action="store_true",
@@ -96,7 +110,65 @@ def _to_json_data(value: Any) -> Any:
     return value
 
 
-def _print_result(command: str, result: Any, *, as_json: bool) -> None:
+def _print_portfolio_csv(positions: list[Position]) -> None:
+    position_fields = (
+        "id",
+        "position_type",
+        "size",
+        "price",
+        "value",
+        "accrued_interest",
+        "pl_base",
+        "today_pl_base",
+        "portfolio_value_correction",
+        "break_even_price",
+        "average_fx_rate",
+        "realized_product_pl",
+        "realized_fx_pl",
+        "today_realized_product_pl",
+        "today_realized_fx_pl",
+    )
+    product_fields = (
+        "id",
+        "name",
+        "isin",
+        "symbol",
+        "currency",
+        "category",
+        "product_type_id",
+        "contract_size",
+        "active",
+    )
+    fieldnames = [
+        *position_fields,
+        *(f"product_{field}" for field in product_fields),
+    ]
+    writer = csv.DictWriter(sys.stdout, fieldnames=fieldnames, lineterminator="\n")
+    writer.writeheader()
+    for position in positions:
+        row = asdict(position)
+        product = row.pop("product")
+        for field in ("pl_base", "today_pl_base"):
+            row[field] = json.dumps(row[field], sort_keys=True)
+        row.update(
+            {
+                f"product_{field}": value
+                for field, value in (product or {}).items()
+            }
+        )
+        writer.writerow(row)
+
+
+def _print_result(
+    command: str,
+    result: Any,
+    *,
+    as_json: bool,
+    as_csv: bool = False,
+) -> None:
+    if as_csv:
+        _print_portfolio_csv(result)
+        return
     if as_json:
         print(json.dumps(_to_json_data(result), indent=2))
         return
@@ -241,7 +313,12 @@ async def _run_command(
         # Query commands never prompt: if the stored session has expired,
         # SessionExpiredError propagates and the user must run 'degiro login'.
         result = await run_query()
-        _print_result(args.command, result, as_json=args.json)
+        _print_result(
+            args.command,
+            result,
+            as_json=args.json,
+            as_csv=args.command == "portfolio" and args.csv,
+        )
 
 
 async def _run_logout(

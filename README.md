@@ -41,7 +41,7 @@ script.
 ```text
 degiro login [--username USERNAME]
 degiro account [--username USERNAME] [--json]
-degiro portfolio [--username USERNAME] [--include-closed] [--json]
+degiro portfolio [--username USERNAME] [--include-closed] [--json | --csv]
 degiro cash [--username USERNAME] [--json]
 degiro movements [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
 degiro logout [--username USERNAME]
@@ -61,6 +61,11 @@ Set `DEGIRO_USERNAME` in the environment, or supply the username with
 `--username`/the username prompt. The password is never accepted as a
 command-line argument. The account, portfolio, cash, and movements commands
 can print JSON with `--json`; errors return a nonzero status.
+
+For portfolio positions, use `--json` for JSON output or `--csv` for CSV
+output. These options cannot be used together. CSV includes position fields
+and flattened `product_*` metadata columns; per-currency P/L maps are encoded
+as JSON strings in their CSV cells.
 
 `degiro logout` does not ask for a password. It restores the session stored
 in the OS keyring by a previous login, sends Degiro's logout request, and
