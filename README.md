@@ -14,8 +14,11 @@ The CLI should expose operations supported by `degiro_api`, including:
 
 - Logging in to Degiro.
 - Logging out of Degiro and removing the stored session.
-- Viewing account information, portfolio positions, and portfolio value.
-- Viewing cash balances and cash movements.
+- Viewing account information and service configuration.
+- Viewing portfolio positions and portfolio value history.
+- Looking up product metadata.
+- Viewing transactions, buy/sell trades, dividends, cash balances, cash
+  movements, and deposits/withdrawals.
 
 The current `degiro_api` client does not expose order placement. Therefore,
 this CLI must not claim to execute trades or provide buy/sell commands unless
@@ -39,33 +42,48 @@ script.
 ## Commands
 
 ```text
-degiro login [--username USERNAME]
+degiro login [--username USERNAME] [--save-device]
+degiro config [--username USERNAME]
 degiro account [--username USERNAME] [--json]
 degiro portfolio [--username USERNAME] [--include-closed] [--json | --csv]
+degiro portfolio-value [--username USERNAME] [--period PERIOD] [--json]
+degiro products --product-ids ID[,ID...] [--username USERNAME] [--json]
 degiro cash [--username USERNAME] [--json]
 degiro movements [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
+degiro cash-flows [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
+degiro transactions [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
+degiro trades [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
+degiro dividends [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-MM-DD] [--json]
 degiro logout [--username USERNAME]
 ```
 
 `degiro login` authenticates and stores the session in the OS keyring.
-The account, portfolio, cash, and movements commands reuse that stored
-session, so they do not ask for a password when one is available. If no
-session is stored for the username, they report an error telling you to run
-`degiro login` first and exit with a nonzero status. If the stored session
-has expired, the command fails with a "Session expired. Log in again."
-message and a nonzero status — it never prompts for input. Only `degiro
-login` asks for credentials, so query commands stay non-blocking and safe
-to run from scripts or cron.
+All query commands reuse that stored session, so they do not ask for a
+password when one is available. If no session is stored for the username,
+they report an error telling you to run `degiro login` first and exit with a
+nonzero status. If the stored session has expired, the command fails with a
+"Session expired. Log in again." message and a nonzero status — it never
+prompts for input. Only `degiro login` asks for credentials, so query
+commands stay non-blocking and safe to run from scripts or cron.
 
 Set `DEGIRO_USERNAME` in the environment, or supply the username with
 `--username`/the username prompt. The password is never accepted as a
-command-line argument. The account, portfolio, cash, and movements commands
-can print JSON with `--json`; errors return a nonzero status.
+command-line argument. Query commands support JSON output with `--json`
+(except `config`, which always prints the raw configuration as JSON); errors
+return a nonzero status.
 
 For portfolio positions, use `--json` for JSON output or `--csv` for CSV
 output. These options cannot be used together. CSV includes position fields
 and flattened `product_*` metadata columns; per-currency P/L maps are encoded
 as JSON strings in their CSV cells.
+
+`portfolio-value` supports `ONE_MONTH`, `THREE_MONTHS`, `SIX_MONTHS`,
+`ONE_YEAR` (default), `TWO_YEARS`, and `THREE_YEARS`. `products` accepts
+comma-separated Degiro product IDs. `transactions`, `trades`, `dividends`,
+`cash-flows`, and `movements` accept optional ISO date bounds and default to
+the API's one-year range when omitted. Transactions include product metadata
+in CLI output; cash flows contain deposits and withdrawals, while movements
+include all reported cash movements.
 
 `degiro logout` does not ask for a password. It restores the session stored
 in the OS keyring by a previous login, sends Degiro's logout request, and
@@ -92,9 +110,9 @@ product metadata with an additional API request. `--include-closed` also
 requests inactive position rows. Cash movements accept ISO date boundaries;
 the API defaults to a one-year range ending today when omitted.
 
-The CLI is read-only. It does not place orders or persist credentials or
-device tokens. (The `degiro_api` client does save the session in the OS
-keyring on login; the CLI does not manage that store.)
+The CLI is read-only and does not place orders or store plaintext
+credentials. The `degiro_api` client persists the session and device tokens
+in the OS keyring on login; the CLI does not manage that store directly.
 
 ## Requirements and installation
 
@@ -120,7 +138,7 @@ repository suite, which also covers `degiro_api`) from the repository root
 with:
 
 ```bash
-python -m pytest degiro_cli/tests
+python -m pytest degiro_cli/src/tests
 ```
 
 Tests must use mocked API responses or a fake `DegiroClient`; they must not

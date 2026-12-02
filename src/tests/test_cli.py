@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from datetime import date
 
 import pytest
 
@@ -20,9 +21,11 @@ from degiro_api.models import (
     CashBalance,
     CashMovement,
     CashOverview,
+    PortfolioValuePoint,
     Position,
     ProductInfo,
     Session,
+    Transaction,
 )
 from degiro_cli.cli import main
 
@@ -178,6 +181,111 @@ class FakeClient:
                 balance=CashBalance(100, 100, 0),
             )
         ]
+
+    async def get_cash_flows(
+        self, from_date: object = None, to_date: object = None
+    ) -> list[CashMovement]:
+        self.calls.append(("get_cash_flows", (from_date, to_date), {}))
+        return await self.get_cash_movements(from_date, to_date)
+
+    async def get_config(self) -> dict[str, object]:
+        self.calls.append(("get_config", (), {}))
+        return {"tradingUrl": "https://example.invalid"}
+
+    async def get_portfolio_value(
+        self, period: str = "ONE_YEAR"
+    ) -> list[PortfolioValuePoint]:
+        self.calls.append(("get_portfolio_value", (period,), {}))
+        return [PortfolioValuePoint(date="2026-01-02", value=123.45)]
+
+    async def get_product_info(
+        self, product_ids: list[str]
+    ) -> dict[str, ProductInfo]:
+        self.calls.append(("get_product_info", (product_ids,), {}))
+        return {
+            product_id: ProductInfo(
+                id=product_id,
+                name="Example Fund",
+                isin="EXAMPLE",
+                symbol="EXM",
+                currency="EUR",
+                category="E",
+                product_type_id=1,
+                contract_size=1,
+                active=True,
+            )
+            for product_id in product_ids
+        }
+
+    async def get_transactions(
+        self,
+        from_date: object = None,
+        to_date: object = None,
+        *,
+        transaction_type_ids: list[int] | None = None,
+        with_product_info: bool = False,
+    ) -> list[Transaction]:
+        self.calls.append(
+            (
+                "get_transactions",
+                (from_date, to_date),
+                {
+                    "transaction_type_ids": transaction_type_ids,
+                    "with_product_info": with_product_info,
+                },
+            )
+        )
+        return [
+            Transaction(
+                id=1,
+                date="2026-01-02T14:11:35+01:00",
+                transaction_type_id=0,
+                buy_sell="B",
+                product_id=42,
+                quantity=2,
+                price=12.5,
+                total=25,
+                total_in_base_currency=25,
+                fee_in_base_currency=1,
+                auto_fx_fee_in_base_currency=0,
+                total_fees_in_base_currency=1,
+                total_plus_fee_in_base_currency=26,
+                total_plus_all_fees_in_base_currency=26,
+                fx_rate=1,
+            )
+        ]
+
+    async def get_trades(
+        self,
+        from_date: object = None,
+        to_date: object = None,
+        *,
+        with_product_info: bool = False,
+    ) -> list[Transaction]:
+        self.calls.append(
+            (
+                "get_trades",
+                (from_date, to_date),
+                {"with_product_info": with_product_info},
+            )
+        )
+        return await self.get_transactions(from_date, to_date)
+
+    async def get_dividends(
+        self,
+        from_date: object = None,
+        to_date: object = None,
+        *,
+        with_product_info: bool = False,
+    ) -> list[Transaction]:
+        self.calls.append(
+            (
+                "get_dividends",
+                (from_date, to_date),
+                {"with_product_info": with_product_info},
+            )
+        )
+        return await self.get_transactions(from_date, to_date)
 
 
 class ExpiredSessionClient(FakeClient):
@@ -374,6 +482,65 @@ def test_cash_and_movements_commands_display_api_results(monkeypatch, capsys) ->
     assert "2026-01-02 14:11:35" in output
     assert client.calls[-1][0] == "get_cash_movements"
     assert client.calls[-1][1][0].isoformat() == "2026-01-01"
+
+
+def test_portfolio_value_command_supports_period_and_json(
+    monkeypatch, capsys
+) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio-value", "--period", "ONE_MONTH", "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result == [{"date": "2026-01-02", "value": 123.45}]
+    assert client.calls[-1] == ("get_portfolio_value", ("ONE_MONTH",), {})
+
+
+def test_config_and_product_commands_expose_api_data(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["config"]) == 0
+    assert json.loads(capsys.readouterr().out)["tradingUrl"].endswith(
+        "example.invalid"
+    )
+
+    assert main(["products", "--product-ids", "42, 43", "--json"]) == 0
+    products = json.loads(capsys.readouterr().out)
+    assert products["42"]["name"] == "Example Fund"
+    assert client.calls[-1] == ("get_product_info", (["42", "43"],), {})
+
+
+def test_transaction_commands_pass_dates_and_render_json(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(
+        ["transactions", "--from-date", "2026-01-01", "--to-date", "2026-01-31", "--json"]
+    ) == 0
+    transactions = json.loads(capsys.readouterr().out)
+    assert transactions[0]["transaction_type_id"] == 0
+    assert client.calls[-1] == (
+        "get_transactions",
+        (date(2026, 1, 1), date(2026, 1, 31)),
+        {"transaction_type_ids": None, "with_product_info": True},
+    )
+
+    assert main(["trades"]) == 0
+    assert client.calls[-2][0] == "get_trades"
+    capsys.readouterr()
+
+    assert main(["dividends"]) == 0
+    assert client.calls[-2][0] == "get_dividends"
+    capsys.readouterr()
+
+    assert main(["cash-flows"]) == 0
+    assert client.calls[-2][0] == "get_cash_flows"
+    assert "Deposit" in capsys.readouterr().out
 
 
 def test_api_login_failure_is_reported_with_nonzero_status(

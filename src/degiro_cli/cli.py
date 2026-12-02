@@ -34,6 +34,14 @@ def _iso_date(value: str) -> date:
         ) from exc
 
 
+def _product_ids(value: str) -> list[str]:
+    product_ids = [product_id.strip() for product_id in value.split(",")]
+    product_ids = [product_id for product_id in product_ids if product_id]
+    if not product_ids:
+        raise argparse.ArgumentTypeError("provide at least one product ID")
+    return product_ids
+
+
 def _format_movement_date(value: str) -> str:
     """Render an ISO 8601 movement timestamp as ``YYYY-MM-DD HH:MM:SS``."""
     try:
@@ -57,6 +65,40 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="include positions that are no longer held",
     )
+    portfolio_value = commands.add_parser(
+        "portfolio-value",
+        help="show portfolio value history",
+    )
+    portfolio_value.add_argument(
+        "--period",
+        choices=(
+            "ONE_MONTH",
+            "THREE_MONTHS",
+            "SIX_MONTHS",
+            "ONE_YEAR",
+            "TWO_YEARS",
+            "THREE_YEARS",
+        ),
+        default="ONE_YEAR",
+    )
+    commands.add_parser("config", help="show Degiro service configuration")
+    products = commands.add_parser("products", help="look up product metadata")
+    products.add_argument(
+        "--product-ids",
+        required=True,
+        type=_product_ids,
+        metavar="ID[,ID...]",
+    )
+    transactions = commands.add_parser(
+        "transactions",
+        help="show account transactions",
+    )
+    trades = commands.add_parser("trades", help="show buy and sell transactions")
+    dividends = commands.add_parser("dividends", help="show dividend transactions")
+    cash_flows = commands.add_parser("cash-flows", help="show deposits and withdrawals")
+    for command in (transactions, trades, dividends, cash_flows):
+        command.add_argument("--from-date", type=_iso_date, metavar="YYYY-MM-DD")
+        command.add_argument("--to-date", type=_iso_date, metavar="YYYY-MM-DD")
     cash = commands.add_parser("cash", help="show current cash balances")
     movements = commands.add_parser("movements", help="show cash movements")
     movements.add_argument("--from-date", type=_iso_date, metavar="YYYY-MM-DD")
@@ -71,7 +113,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Degiro username (or set DEGIRO_USERNAME)",
     )
 
-    for command in (login, account, portfolio, cash, movements):
+    query_commands = (
+        account,
+        portfolio,
+        portfolio_value,
+        products,
+        transactions,
+        trades,
+        dividends,
+        cash_flows,
+        cash,
+        movements,
+        commands.choices["config"],
+    )
+    for command in (login, *query_commands):
         command.add_argument(
             "--username",
             help="Degiro username (or set DEGIRO_USERNAME)",
@@ -93,7 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="print portfolio positions as CSV",
             )
-        elif command is not login:
+        elif command is not login and command is not commands.choices["config"]:
             command.add_argument(
                 "--json",
                 action="store_true",
@@ -107,6 +162,8 @@ def _to_json_data(value: Any) -> Any:
         return asdict(value)
     if isinstance(value, list):
         return [_to_json_data(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _to_json_data(item) for key, item in value.items()}
     return value
 
 
@@ -166,6 +223,9 @@ def _print_result(
     as_json: bool,
     as_csv: bool = False,
 ) -> None:
+    if command == "config":
+        print(json.dumps(_to_json_data(result), indent=2))
+        return
     if as_csv:
         _print_portfolio_csv(result)
         return
@@ -188,12 +248,37 @@ def _print_result(
                 f"{position.price:12.2f} {position.value:12.2f} "
                 f"{profit_loss:12.2f}"
             )
+    elif command == "portfolio-value":
+        print(f"{'DATE':10} {'VALUE':>14}")
+        for point in result:
+            print(f"{point.date:10} {point.value:14.2f}")
+    elif command == "products":
+        print(f"{'ID':12} {'SYMBOL':10} {'ISIN':16} NAME")
+        for product in result.values():
+            print(
+                f"{product.id[:12]:12} {product.symbol[:10]:10} "
+                f"{product.isin[:16]:16} {product.name}"
+            )
+    elif command in ("transactions", "trades", "dividends"):
+        print(
+            f"{'DATE':25} {'SIDE':4} {'PRODUCT':24} {'QUANTITY':>12} "
+            f"{'PRICE':>12} {'TOTAL':>12} {'FEES':>12}"
+        )
+        for transaction in result:
+            product = transaction.product
+            name = product.name if product and product.name else str(transaction.product_id)
+            print(
+                f"{transaction.date[:25]:25} {transaction.buy_sell:4} "
+                f"{name[:24]:24} {transaction.quantity:12.4f} "
+                f"{transaction.price:12.2f} {transaction.total:12.2f} "
+                f"{transaction.total_fees_in_base_currency:12.2f}"
+            )
     elif command == "cash":
         print(f"Cash balances (total in {result.base_currency}):")
         for currency, balance in sorted(result.balances.items()):
             print(f"  {currency}: {balance.total:.2f}")
         print(f"Total: {result.total_in_base:.2f} {result.base_currency}")
-    elif command == "movements":
+    elif command in ("movements", "cash-flows"):
         print(f"{'DATE':19} {'CURRENCY':10} {'CHANGE':>12} {'BALANCE':>12}  DESCRIPTION")
         for movement in result:
             change = "" if movement.change is None else f"{movement.change:.2f}"
@@ -296,6 +381,8 @@ async def _run_command(
             )
 
         async def run_query() -> Any:
+            if args.command == "config":
+                return await client.get_config()
             if args.command == "account":
                 return await client.get_account_info()
             if args.command == "portfolio":
@@ -303,12 +390,38 @@ async def _run_command(
                     include_closed=args.include_closed,
                     with_product_info=True,
                 )
+            if args.command == "portfolio-value":
+                return await client.get_portfolio_value(args.period)
+            if args.command == "products":
+                return await client.get_product_info(args.product_ids)
+            if args.command == "transactions":
+                return await client.get_transactions(
+                    args.from_date,
+                    args.to_date,
+                    with_product_info=True,
+                )
+            if args.command == "trades":
+                return await client.get_trades(
+                    args.from_date,
+                    args.to_date,
+                    with_product_info=True,
+                )
+            if args.command == "dividends":
+                return await client.get_dividends(
+                    args.from_date,
+                    args.to_date,
+                    with_product_info=True,
+                )
+            if args.command == "cash-flows":
+                return await client.get_cash_flows(args.from_date, args.to_date)
             if args.command == "cash":
                 return await client.get_cash()
-            return await client.get_cash_movements(
-                args.from_date,
-                args.to_date,
-            )
+            if args.command == "movements":
+                return await client.get_cash_movements(
+                    args.from_date,
+                    args.to_date,
+                )
+            raise DegiroError(f"unsupported command: {args.command}")
 
         # Query commands never prompt: if the stored session has expired,
         # SessionExpiredError propagates and the user must run 'degiro login'.
@@ -316,7 +429,7 @@ async def _run_command(
         _print_result(
             args.command,
             result,
-            as_json=args.json,
+            as_json=getattr(args, "json", False),
             as_csv=args.command == "portfolio" and args.csv,
         )
 
