@@ -28,6 +28,15 @@ The CLI should use the API client rather than calling Degiro endpoints
 directly. Keep requests sequential and conservative; avoid polling, retries,
 or other behavior that could generate unnecessary traffic.
 
+## Project structure
+
+```text
+degiro_cli/
+└── src/
+    ├── degiro_cli/
+    └── tests/
+```
+
 ## Installation
 
 From the repository root, install the project and its command:
