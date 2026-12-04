@@ -39,14 +39,28 @@ degiro_cli/
 
 ## Installation
 
-From the repository root, install the project and its command:
+From the `degiro_cli` repository root, install the CLI and its
+GitHub-hosted `degiro_api` dependency:
 
 ```bash
-python -m pip install -e .
+python -m pip install .
 ```
 
 Python 3.10+ is required. The `degiro` executable is installed as a console
-script.
+script. The API repository must be publicly accessible to install this
+dependency without GitHub credentials.
+
+### Development with sibling repositories
+
+When `degiro_cli` and `degiro_api` are checked out side by side, install the
+local API in editable mode, then install the CLI without resolving its
+GitHub dependency. Install the CLI's test dependencies separately:
+
+```bash
+python -m pip install -e ../degiro_api
+python -m pip install --no-deps -e .
+python -m pip install "keyring>=25.0" "pytest>=8.0" "pytest-asyncio>=0.23"
+```
 
 ## Commands
 
@@ -66,7 +80,8 @@ degiro dividends [--username USERNAME] [--from-date YYYY-MM-DD] [--to-date YYYY-
 degiro logout [--username USERNAME]
 ```
 
-`degiro login` authenticates and stores the session in the OS keyring.
+`degiro login` authenticates and stores the session in the OS keyring owned
+by `degiro_cli`.
 All query commands reuse that stored session, so they do not ask for a
 password when one is available. If no session is stored for the username,
 they report an error telling you to run `degiro login` first and exit with a
@@ -74,6 +89,8 @@ nonzero status. If the stored session has expired, the command fails with a
 "Session expired. Log in again." message and a nonzero status — it never
 prompts for input. Only `degiro login` asks for credentials, so query
 commands stay non-blocking and safe to run from scripts or cron.
+If storing or loading the session fails, the CLI reports a storage error
+instead of silently treating persistence as successful.
 
 Set `DEGIRO_USERNAME` in the environment, or supply the username with
 `--username`/the username prompt. The password is never accepted as a
@@ -95,14 +112,12 @@ in CLI output; cash flows contain deposits and withdrawals, while movements
 include all reported cash movements.
 
 `degiro logout` does not ask for a password. It restores the session stored
-in the OS keyring by a previous login, sends Degiro's logout request, and
-removes the stored session. If no session is stored for the username, it
+in the CLI's OS keyring by a previous login, sends Degiro's logout request,
+and removes the stored session. If no session is stored for the username, it
 reports an error and exits with a nonzero status.
 
-Note: the underlying `degiro_api` client saves the session in the
-operating-system keyring on every successful login (see
-[`../degiro_api/README.md`](../degiro_api/README.md)). The CLI does not
-manage that store itself; it simply benefits from it.
+The CLI owns session persistence. `degiro_api` only keeps the active session
+in memory and does not depend on a keyring or persist tokens.
 
 If Degiro requires 2FA, the CLI completes the supported interactive flow:
 
@@ -116,16 +131,23 @@ login. This option is not stored between invocations.
 
 Portfolio output includes product names and symbols and therefore resolves
 product metadata with an additional API request. `--include-closed` also
-requests inactive position rows. Cash movements accept ISO date boundaries;
+requests inactive position rows. Positions are sorted alphabetically by
+product name, falling back to product ID when a name is unavailable. Cash
+movements accept ISO date boundaries;
 the API defaults to a one-year range ending today when omitted.
 
 The CLI is read-only and does not place orders or store plaintext
-credentials. The `degiro_api` client persists the session and device tokens
-in the OS keyring on login; the CLI does not manage that store directly.
+credentials. It persists session data, including device tokens, in the OS
+keyring.
 
 ## Requirements and installation
 
-The CLI supports Python 3.10 or later, matching `degiro_api`. For development:
+The CLI supports Python 3.10 or later, matching `degiro_api`. The CLI
+installs `keyring` for secure session persistence. For a normal
+editable installation, the API dependency is fetched from GitHub. For
+development against the sibling API checkout, use the commands above.
+To install the API dependency from GitHub along with the development
+dependencies, run:
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -133,21 +155,20 @@ python -m pip install -e ".[dev]"
 
 Credentials must be obtained securely (for example, through a hidden prompt
 or an explicitly configured environment variable). Do not save plaintext
-passwords in project files, command history, logs, or test fixtures. Session
-persistence is handled by `degiro_api` through the OS keyring, which keeps
-the data in the platform's secure credential store rather than in plaintext.
+passwords in project files, command history, logs, or test fixtures. The CLI
+stores session data in the OS keyring; the API client itself is stateless
+with respect to persistence.
 
 ## Development
 
 Use test-driven development. See [AGENTS.md](AGENTS.md) for the required
 red-green-refactor workflow, testing boundaries, and project conventions.
 
-The CLI tests live in [`tests/`](tests/). Run them (or the whole
-repository suite, which also covers `degiro_api`) from the repository root
-with:
+The CLI tests live in [`src/tests/`](src/tests/). Run them from the
+`degiro_cli` repository root with:
 
 ```bash
-python -m pytest degiro_cli/src/tests
+python -m pytest
 ```
 
 Tests must use mocked API responses or a fake `DegiroClient`; they must not
@@ -155,7 +176,7 @@ log in to or make requests against a live Degiro account.
 
 ## Related project documentation
 
-- [`../degiro_api/README.md`](../degiro_api/README.md) describes the API
-  client and its usage.
-- [`../degiro_api/API.md`](../degiro_api/API.md) documents the observed
-  endpoints and their known behavior.
+- [`degiro_api README`](https://github.com/Uptacknerd/degiro_api/blob/main/README.md)
+  describes the API client and its usage.
+- [`degiro_api API reference`](https://github.com/Uptacknerd/degiro_api/blob/main/API.md)
+  documents the observed endpoints and their known behavior.

@@ -12,6 +12,7 @@ import httpx
 
 from degiro_api import DegiroClient, DegiroError
 
+from .session_store import SessionStoreError
 from .mixins import (
     AuthenticationMixin,
     CommandMixin,
@@ -49,7 +50,7 @@ def main(
     if args.command == "logout":
         try:
             asyncio.run(cli._run_logout(username, factory))
-        except DegiroError as exc:
+        except (DegiroError, SessionStoreError) as exc:
             print(f"degiro: {exc}", file=sys.stderr)
             return 1
         except httpx.HTTPError:
@@ -77,7 +78,7 @@ def main(
                 factory,
             )
         )
-    except DegiroError as exc:
+    except (DegiroError, SessionStoreError) as exc:
         print(f"degiro: {exc}", file=sys.stderr)
         return 1
     except httpx.HTTPError:

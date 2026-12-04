@@ -4,8 +4,8 @@
 
 Build a Python CLI that uses the sibling `../degiro_api` package to access a
 user's Degiro account. Keep broker HTTP behavior in `degiro_api`; this project
-owns command parsing, input handling, output formatting, and CLI-level error
-reporting.
+owns session persistence, command parsing, input handling, output formatting,
+and CLI-level error reporting.
 
 The API currently supports authentication and read-only account, portfolio,
 and cash queries. Do not invent unsupported API operations or present the CLI

@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -27,7 +28,9 @@ from degiro_api.models import (
     Session,
     Transaction,
 )
+from degiro_cli import session_store
 from degiro_cli.cli import main
+from degiro_cli.session_store import SessionStoreError
 
 
 def _make_session() -> Session:
@@ -48,6 +51,10 @@ class FakeClient:
         self.device_code: str | None = None
         self.save_device = False
         self._stored_session: Session | None = None
+        self.session: Session | None = None
+
+    def _activate_session(self) -> None:
+        self.session = _make_session()
 
     async def __aenter__(self) -> FakeClient:
         return self
@@ -67,9 +74,11 @@ class FakeClient:
         )
         if self.failure:
             raise self.failure
+        self._activate_session()
 
     async def login_totp(self, code: str, *, save_device: bool = False) -> None:
         self.calls.append(("login_totp", (code,), {"save_device": save_device}))
+        self._activate_session()
 
     async def request_sms_code(self) -> dict[str, object]:
         self.calls.append(("request_sms_code", (), {}))
@@ -77,6 +86,7 @@ class FakeClient:
 
     async def login_sms(self, code: str, *, save_device: bool = False) -> None:
         self.calls.append(("login_sms", (code,), {"save_device": save_device}))
+        self._activate_session()
 
     async def request_in_app_token(self) -> str:
         self.calls.append(("request_in_app_token", (), {}))
@@ -84,13 +94,15 @@ class FakeClient:
 
     async def login_in_app(self, **kwargs: object) -> None:
         self.calls.append(("login_in_app", (), kwargs))
+        self._activate_session()
 
     async def login_device(self, pass_code: str) -> None:
         self.calls.append(("login_device", (pass_code,), {}))
+        self._activate_session()
 
-    def restore_session(self, username: str) -> Session | None:
-        self.calls.append(("restore_session", (username,), {}))
-        return self._stored_session
+    def set_session(self, session: Session) -> None:
+        self.calls.append(("set_session", (session,), {}))
+        self.session = session
 
     async def logout(self) -> None:
         self.calls.append(("logout", (), {}))
@@ -311,6 +323,21 @@ def install_fake(monkeypatch, client: FakeClient) -> None:
     monkeypatch.setenv("DEGIRO_USERNAME", "alice")
     monkeypatch.setenv("DEGIRO_PASSWORD", "not-for-output")
     monkeypatch.setattr("degiro_cli.cli.DegiroClient", lambda: client)
+    monkeypatch.setattr(
+        session_store,
+        "save_session",
+        lambda session: setattr(client, "_stored_session", session),
+    )
+    monkeypatch.setattr(
+        session_store,
+        "load_session",
+        lambda username: client._stored_session,
+    )
+    monkeypatch.setattr(
+        session_store,
+        "delete_session",
+        lambda username: setattr(client, "_stored_session", None),
+    )
 
 
 def test_login_authenticates_without_printing_credentials_or_session(
@@ -357,6 +384,7 @@ def test_login_supports_totp_challenge(monkeypatch, capsys) -> None:
         ("123456",),
         {"save_device": False},
     )
+    assert client._stored_session == _make_session()
     assert "2FA" not in capsys.readouterr().out
 
 
@@ -436,6 +464,57 @@ def test_portfolio_json_includes_product_details_and_uses_api_options(
     )
     result = json.loads(capsys.readouterr().out)
     assert result[0]["product"]["name"] == "Example Fund"
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "csv"])
+def test_portfolio_positions_are_sorted_by_name(
+    monkeypatch, capsys, output_format
+) -> None:
+    class UnsortedPortfolioClient(FakeClient):
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            position = positions[0]
+            assert position.product is not None
+            return [
+                replace(
+                    position,
+                    id="43",
+                    product=replace(
+                        position.product, id="43", name="Zulu Fund"
+                    ),
+                ),
+                replace(
+                    position,
+                    product=replace(position.product, name="Alpha Fund"),
+                ),
+            ]
+
+    client = UnsortedPortfolioClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+    options = {
+        "text": [],
+        "json": ["--json"],
+        "csv": ["--csv"],
+    }[output_format]
+
+    assert main(["portfolio", *options]) == 0
+    output = capsys.readouterr().out
+    if output_format == "json":
+        names = [item["product"]["name"] for item in json.loads(output)]
+    elif output_format == "csv":
+        names = [
+            row["product_name"]
+            for row in csv.DictReader(io.StringIO(output))
+        ]
+    else:
+        names = [line[:32].strip() for line in output.splitlines()[1:]]
+    assert names == ["Alpha Fund", "Zulu Fund"]
 
 
 def test_portfolio_csv_includes_position_and_product_details(
@@ -584,7 +663,7 @@ def test_query_command_uses_stored_session_without_password(
 
     assert status == 0
     assert client.calls == [
-        ("restore_session", ("alice",), {}),
+        ("set_session", (_make_session(),), {}),
         ("get_account_info", (), {}),
     ]
     assert "EUR" in capsys.readouterr().out
@@ -601,7 +680,7 @@ def test_query_command_without_stored_session_fails(
 
     assert status != 0
     assert "run 'degiro login' first" in capsys.readouterr().err
-    assert client.calls == [("restore_session", ("alice",), {})]
+    assert client.calls == []
 
 
 def test_query_command_fails_when_session_expired(
@@ -617,7 +696,7 @@ def test_query_command_fails_when_session_expired(
     assert status != 0
     assert "Log in again" in capsys.readouterr().err
     assert client.calls == [
-        ("restore_session", ("alice",), {}),
+        ("set_session", (_make_session(),), {}),
         ("get_account_info", (), {}),
     ]
 
@@ -644,7 +723,7 @@ def test_logout_restores_stored_session_and_logs_out_without_password(
 
     assert status == 0
     assert client.calls == [
-        ("restore_session", ("alice",), {}),
+        ("set_session", (_make_session(),), {}),
         ("logout", (), {}),
     ]
     assert "alice" in capsys.readouterr().out
@@ -659,7 +738,7 @@ def test_logout_without_stored_session_reports_error(
     status = main(["logout"])
 
     assert status != 0
-    assert client.calls == [("restore_session", ("alice",), {})]
+    assert client.calls == []
     assert "not logged in" in capsys.readouterr().err
 
 
@@ -675,3 +754,60 @@ def test_logout_failure_is_reported_with_nonzero_status(
     assert status != 0
     assert client.calls[-1] == ("logout", (), {})
     assert "logout request failed" in capsys.readouterr().err
+
+
+def test_login_persists_session_in_cli_store(monkeypatch) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+    saved: list[Session] = []
+    monkeypatch.setattr(session_store, "save_session", saved.append)
+
+    assert main(["login"]) == 0
+
+    assert saved == [client.session]
+
+
+def test_query_loads_and_activates_stored_session(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    session = _make_session()
+    install_fake(monkeypatch, client)
+    monkeypatch.setattr(session_store, "load_session", lambda username: session)
+    monkeypatch.delenv("DEGIRO_PASSWORD")
+
+    assert main(["account"]) == 0
+
+    assert client.calls[:2] == [
+        ("set_session", (session,), {}),
+        ("get_account_info", (), {}),
+    ]
+    assert "EUR" in capsys.readouterr().out
+
+
+def test_logout_deletes_cli_session_after_success(monkeypatch) -> None:
+    client = FakeClient()
+    session = _make_session()
+    install_fake(monkeypatch, client)
+    deleted: list[str] = []
+    monkeypatch.setattr(session_store, "load_session", lambda username: session)
+    monkeypatch.setattr(session_store, "delete_session", deleted.append)
+
+    assert main(["logout"]) == 0
+
+    assert client.calls == [
+        ("set_session", (session,), {}),
+        ("logout", (), {}),
+    ]
+    assert deleted == ["alice"]
+
+
+def test_login_reports_session_store_failure(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    install_fake(monkeypatch, client)
+
+    def fail_to_save(session: Session) -> None:
+        raise SessionStoreError("keyring unavailable")
+
+    monkeypatch.setattr(session_store, "save_session", fail_to_save)
+
+    assert main(["login"]) != 0
+    assert "keyring unavailable" in capsys.readouterr().err

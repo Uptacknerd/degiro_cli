@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from degiro_api import DegiroClient, DegiroError
+from degiro_api import DegiroClient, DegiroError, Session
 from degiro_api.exceptions import (
     AccountBlockedError,
     InAppTotpRequiredError,
@@ -69,7 +69,7 @@ class AuthenticationMixin:
         password: str,
         *,
         save_device: bool,
-    ) -> None:
+    ) -> Session:
         try:
             await client.login(
                 username,
@@ -82,3 +82,6 @@ class AuthenticationMixin:
                 exc,
                 save_device=save_device,
             )
+        if client.session is None:
+            raise DegiroError("Login completed without an active session.")
+        return client.session

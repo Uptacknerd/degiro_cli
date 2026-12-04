@@ -7,6 +7,8 @@ from typing import Any, Callable
 
 from degiro_api import DegiroClient, DegiroError
 
+from degiro_cli import session_store
+
 
 class CommandMixin:
     async def _run_command(
@@ -18,19 +20,22 @@ class CommandMixin:
     ) -> None:
         async with client_factory() as client:
             if args.command == "login":
-                await self._login(
+                session = await self._login(
                     client,
                     username,
                     password_provider(),
                     save_device=args.save_device,
                 )
+                session_store.save_session(session)
                 print(f"Login successful for {username}.")
                 return
 
-            if client.restore_session(username) is None:
+            session = session_store.load_session(username)
+            if session is None:
                 raise DegiroError(
                     f"not logged in as {username}; run 'degiro login' first"
                 )
+            client.set_session(session)
 
             async def run_query() -> Any:
                 if args.command == "config":
@@ -38,9 +43,17 @@ class CommandMixin:
                 if args.command == "account":
                     return await client.get_account_info()
                 if args.command == "portfolio":
-                    return await client.get_positions(
+                    positions = await client.get_positions(
                         include_closed=args.include_closed,
                         with_product_info=True,
+                    )
+                    return sorted(
+                        positions,
+                        key=lambda position: (
+                            position.product.name
+                            if position.product and position.product.name
+                            else position.id
+                        ).casefold(),
                     )
                 if args.command == "portfolio-value":
                     return await client.get_portfolio_value(args.period)
@@ -91,10 +104,13 @@ class CommandMixin:
         username: str,
         client_factory: Callable[[], DegiroClient],
     ) -> None:
+        session = session_store.load_session(username)
+        if session is None:
+            raise DegiroError(
+                f"not logged in as {username}; run 'degiro login' first"
+            )
         async with client_factory() as client:
-            if client.restore_session(username) is None:
-                raise DegiroError(
-                    f"not logged in as {username}; run 'degiro login' first"
-                )
+            client.set_session(session)
             await client.logout()
+            session_store.delete_session(username)
             print(f"Logged out {username}.")

@@ -22,7 +22,8 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
-    "degiro-api>=0.1.0",
+    "degiro-api @ git+https://github.com/Uptacknerd/degiro_api.git@main",
+    "keyring>=25.0",
 ]
 
 [project.scripts]
@@ -36,6 +37,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/degiro_cli"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
