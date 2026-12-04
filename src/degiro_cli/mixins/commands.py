@@ -92,11 +92,16 @@ class CommandMixin:
                 raise DegiroError(f"unsupported command: {args.command}")
 
             result = await run_query()
+            account_info = None
+            if args.command in ("portfolio", "trades"):
+                account_info = await client.get_account_info()
             self._print_result(
                 args.command,
                 result,
                 as_json=getattr(args, "json", False),
                 as_csv=args.command == "portfolio" and args.csv,
+                account_info=account_info,
+                currency_mode=getattr(args, "currency", "base"),
             )
 
     async def _run_logout(
