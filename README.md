@@ -94,9 +94,9 @@ instead of silently treating persistence as successful.
 
 Set `DEGIRO_USERNAME` in the environment, or supply the username with
 `--username`/the username prompt. The password is never accepted as a
-command-line argument. Query commands support JSON output with `--json`
-(except `config`, which always prints the raw configuration as JSON); errors
-return a nonzero status.
+command-line argument. Query commands support JSON output with `--json`;
+`config` prints JSON with session identifier fields redacted. Errors return a
+nonzero status.
 
 For portfolio positions, use `--json` for JSON output or `--csv` for CSV
 output. These options cannot be used together. CSV includes position fields

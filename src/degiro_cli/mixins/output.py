@@ -35,6 +35,22 @@ class OutputMixin:
         return value
 
     @staticmethod
+    def _redact_session_ids(value: Any) -> Any:
+        if isinstance(value, list):
+            return [OutputMixin._redact_session_ids(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                key: (
+                    "[REDACTED]"
+                    if isinstance(key, str)
+                    and key.replace("_", "").casefold() == "sessionid"
+                    else OutputMixin._redact_session_ids(item)
+                )
+                for key, item in value.items()
+            }
+        return value
+
+    @staticmethod
     def _print_portfolio_csv(positions: list[Position]) -> None:
         position_fields = (
             "id",
@@ -96,7 +112,8 @@ class OutputMixin:
         as_csv: bool = False,
     ) -> None:
         if command == "config":
-            print(json.dumps(self._to_json_data(result), indent=2))
+            config = self._redact_session_ids(self._to_json_data(result))
+            print(json.dumps(config, indent=2))
             return
         if as_csv:
             self._print_portfolio_csv(result)

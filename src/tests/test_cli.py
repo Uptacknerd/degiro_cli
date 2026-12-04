@@ -605,6 +605,32 @@ def test_config_and_product_commands_expose_api_data(monkeypatch, capsys) -> Non
     assert client.calls[-1] == ("get_product_info", (["42", "43"],), {})
 
 
+def test_config_redacts_session_ids_from_output(monkeypatch, capsys) -> None:
+    class ConfigClient(FakeClient):
+        async def get_config(self) -> dict[str, object]:
+            return {
+                "sessionID": "config-session-placeholder",
+                "services": [
+                    {"sessionId": "nested-session-placeholder"},
+                ],
+                "tradingUrl": "https://example.invalid",
+            }
+
+    client = ConfigClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["config"]) == 0
+
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["sessionID"] == "[REDACTED]"
+    assert result["services"][0]["sessionId"] == "[REDACTED]"
+    assert result["tradingUrl"] == "https://example.invalid"
+    assert "config-session-placeholder" not in output
+    assert "nested-session-placeholder" not in output
+
+
 def test_transaction_commands_pass_dates_and_render_json(monkeypatch, capsys) -> None:
     client = FakeClient()
     client._stored_session = _make_session()
