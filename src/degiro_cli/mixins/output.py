@@ -110,18 +110,19 @@ class OutputMixin:
             print(f"Margin type:   {result.margin_type}")
         elif command == "portfolio":
             print(
-                f"{'NAME':32} {'SYMBOL':10} {'SIZE':>12} "
+                f"{'NAME':32} {'SYMBOL':10} {'CURRENCY':10} {'SIZE':>12} "
                 f"{'PRICE':>12} {'VALUE':>12} {'P/L':>12}"
             )
             for position in result:
                 product = position.product
                 name = product.name if product and product.name else position.id
                 symbol = product.symbol if product else ""
+                currency = product.currency if product else ""
                 profit_loss = sum(position.pl_base.values())
                 print(
-                    f"{name[:32]:32} {symbol[:10]:10} {position.size:12.4f} "
-                    f"{position.price:12.2f} {position.value:12.2f} "
-                    f"{profit_loss:12.2f}"
+                    f"{name[:32]:32} {symbol[:10]:10} {currency[:10]:10} "
+                    f"{position.size:12.4f} {position.price:12.2f} "
+                    f"{position.value:12.2f} {profit_loss:12.2f}"
                 )
         elif command == "portfolio-value":
             print(f"{'DATE':10} {'VALUE':>14}")

@@ -535,6 +535,18 @@ def test_portfolio_csv_includes_position_and_product_details(
     assert rows[0]["product_symbol"] == "EXM"
 
 
+def test_portfolio_text_displays_position_currency(monkeypatch, capsys) -> None:
+    client = FakeClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "CURRENCY" in lines[0]
+    assert "EUR" in lines[1]
+
+
 def test_portfolio_rejects_multiple_output_formats(monkeypatch, capsys) -> None:
     client = FakeClient()
     install_fake(monkeypatch, client)

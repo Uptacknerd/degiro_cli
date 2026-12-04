@@ -129,9 +129,9 @@ If Degiro requires 2FA, the CLI completes the supported interactive flow:
 Use `--save-device` to ask Degiro to remember the device after TOTP or SMS
 login. This option is not stored between invocations.
 
-Portfolio output includes product names and symbols and therefore resolves
-product metadata with an additional API request. `--include-closed` also
-requests inactive position rows. Positions are sorted alphabetically by
+Portfolio output includes product names, symbols, and trading currencies, so
+it resolves product metadata with an additional API request. `--include-closed`
+also requests inactive position rows. Positions are sorted alphabetically by
 product name, falling back to product ID when a name is unavailable. Cash
 movements accept ISO date boundaries;
 the API defaults to a one-year range ending today when omitted.
