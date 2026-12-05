@@ -581,6 +581,39 @@ def test_portfolio_text_displays_latent_pl_not_raw_pl_base(
     assert lines[1].endswith("-1.98")
 
 
+def test_portfolio_text_rounds_midpoint_values_to_nearest(
+    monkeypatch, capsys
+) -> None:
+    class MidpointPortfolioClient(FakeClient):
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            return [
+                replace(
+                    positions[0],
+                    size=1,
+                    price=2.675,
+                    value=2.675,
+                    pl_base={"EUR": 0},
+                    realized_product_pl=0,
+                    realized_fx_pl=0,
+                )
+            ]
+
+    client = MidpointPortfolioClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio"]) == 0
+
+    line = capsys.readouterr().out.splitlines()[1]
+    assert line.split()[-4:] == ["1.0000", "2.68", "2.68", "2.68"]
+
+
 def test_portfolio_text_can_display_market_currency(monkeypatch, capsys) -> None:
     class UsdPortfolioClient(FakeClient):
         async def get_account_info(self) -> AccountInfo:
