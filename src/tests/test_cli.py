@@ -457,11 +457,12 @@ def test_portfolio_json_includes_product_details_and_uses_api_options(
     status = main(["portfolio", "--json", "--include-closed"])
 
     assert status == 0
-    assert client.calls[-1] == (
+    assert client.calls[-2] == (
         "get_positions",
         (),
         {"include_closed": True, "with_product_info": True},
     )
+    assert client.calls[-1][0] == "get_account_info"
     result = json.loads(capsys.readouterr().out)
     assert result[0]["product"]["name"] == "Example Fund"
 
@@ -545,6 +546,212 @@ def test_portfolio_text_displays_position_currency(monkeypatch, capsys) -> None:
     lines = capsys.readouterr().out.splitlines()
     assert "CURRENCY" in lines[0]
     assert "EUR" in lines[1]
+
+
+def test_portfolio_text_displays_latent_pl_not_raw_pl_base(
+    monkeypatch, capsys
+) -> None:
+    class PortfolioWithRealizedPlClient(FakeClient):
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            return [
+                replace(
+                    positions[0],
+                    size=18,
+                    value=102.24,
+                    pl_base={"EUR": -103.07},
+                    realized_product_pl=1.0,
+                    realized_fx_pl=0.15,
+                )
+            ]
+
+    client = PortfolioWithRealizedPlClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "LATENT P/L" in lines[0]
+    assert lines[1].endswith("-1.98")
+
+
+def test_portfolio_text_rounds_midpoint_values_to_nearest(
+    monkeypatch, capsys
+) -> None:
+    class MidpointPortfolioClient(FakeClient):
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            return [
+                replace(
+                    positions[0],
+                    size=1,
+                    price=2.675,
+                    value=2.675,
+                    pl_base={"EUR": 0},
+                    realized_product_pl=0,
+                    realized_fx_pl=0,
+                )
+            ]
+
+    client = MidpointPortfolioClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio"]) == 0
+
+    line = capsys.readouterr().out.splitlines()[1]
+    assert line.split()[-4:] == ["1.0000", "2.68", "2.68", "2.68"]
+
+
+def test_portfolio_text_can_display_market_currency(monkeypatch, capsys) -> None:
+    class UsdPortfolioClient(FakeClient):
+        async def get_account_info(self) -> AccountInfo:
+            return AccountInfo(
+                client_id=123,
+                base_currency="EUR",
+                margin_type="MARGIN",
+                currency_pairs={"EURUSD": {"id": 1, "price": "2"}},
+            )
+
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            position = positions[0]
+            assert position.product is not None
+            return [
+                replace(
+                    position,
+                    price=20,
+                    value=20,
+                    pl_base={"EUR": -15},
+                    product=replace(position.product, currency="USD"),
+                )
+            ]
+
+    client = UsdPortfolioClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["portfolio", "--currency", "market"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].split()[-5:] == [
+        "USD",
+        "2.0000",
+        "20.00",
+        "40.00",
+        "10.00",
+    ]
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "csv"])
+def test_portfolio_values_are_converted_to_account_base_currency(
+    monkeypatch, capsys, output_format
+) -> None:
+    class UsdPortfolioClient(FakeClient):
+        async def get_account_info(self) -> AccountInfo:
+            return AccountInfo(
+                client_id=123,
+                base_currency="EUR",
+                margin_type="MARGIN",
+                currency_pairs={"EURUSD": {"id": 1, "price": "2"}},
+            )
+
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            position = positions[0]
+            assert position.product is not None
+            return [
+                replace(
+                    position,
+                    price=20,
+                    value=20,
+                    product=replace(position.product, currency="USD"),
+                )
+            ]
+
+    client = UsdPortfolioClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+    options = {
+        "text": [],
+        "json": ["--json", "--currency", "market"],
+        "csv": ["--csv", "--currency", "market"],
+    }[output_format]
+
+    assert main(["portfolio", *options]) == 0
+    output = capsys.readouterr().out
+    if output_format == "json":
+        position = json.loads(output)[0]
+        assert position["price_in_base_currency"] == 10
+        assert position["base_currency"] == "EUR"
+    elif output_format == "csv":
+        row = next(csv.DictReader(io.StringIO(output)))
+        assert row["price_in_base_currency"] == "10.0"
+        assert row["base_currency"] == "EUR"
+    else:
+        assert "EUR" in output.splitlines()[1]
+        assert "10.00" in output.splitlines()[1]
+
+
+@pytest.mark.parametrize("currency_mode", ["base", "market"])
+def test_portfolio_reports_missing_fx_rate(
+    monkeypatch, capsys, currency_mode
+) -> None:
+    class MissingFxRateClient(FakeClient):
+        async def get_account_info(self) -> AccountInfo:
+            return AccountInfo(
+                client_id=123,
+                base_currency="EUR",
+                margin_type="MARGIN",
+            )
+
+        async def get_positions(
+            self, *, include_closed: bool, with_product_info: bool
+        ) -> list[Position]:
+            positions = await super().get_positions(
+                include_closed=include_closed,
+                with_product_info=with_product_info,
+            )
+            position = positions[0]
+            assert position.product is not None
+            return [
+                replace(
+                    position,
+                    product=replace(position.product, currency="USD"),
+                )
+            ]
+
+    client = MissingFxRateClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    options = [] if currency_mode == "base" else ["--currency", "market"]
+    assert main(["portfolio", *options]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "FX rate is unavailable" in captured.err
 
 
 def test_portfolio_rejects_multiple_output_formats(monkeypatch, capsys) -> None:
@@ -631,6 +838,119 @@ def test_config_redacts_session_ids_from_output(monkeypatch, capsys) -> None:
     assert "nested-session-placeholder" not in output
 
 
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_trades_output_converts_values_to_account_base_currency(
+    monkeypatch, capsys, output_format
+) -> None:
+    class TradesWithProductInfoClient(FakeClient):
+        async def get_trades(
+            self,
+            from_date: object = None,
+            to_date: object = None,
+            *,
+            with_product_info: bool = False,
+        ) -> list[Transaction]:
+            trades = await super().get_trades(
+                from_date,
+                to_date,
+                with_product_info=with_product_info,
+            )
+            return [
+                replace(
+                    trade,
+                    total_in_base_currency=27.5,
+                    fx_rate=1.1,
+                    product=ProductInfo(
+                        id="42",
+                        name="Example Fund",
+                        isin="EXAMPLE",
+                        symbol="EXM",
+                        currency="USD",
+                        category="E",
+                        product_type_id=1,
+                        contract_size=1,
+                        active=True,
+                    ),
+                )
+                for trade in trades
+            ]
+
+    client = TradesWithProductInfoClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    options = (
+        ["--json", "--currency", "market"]
+        if output_format == "json"
+        else []
+    )
+    assert main(["trades", *options]) == 0
+
+    output = capsys.readouterr().out
+    if output_format == "json":
+        trade = json.loads(output)[0]
+        assert trade["price_in_base_currency"] == pytest.approx(13.75)
+        assert trade["base_currency"] == "EUR"
+        assert trade["total_in_base_currency"] == 27.5
+    else:
+        lines = output.splitlines()
+        assert "CURRENCY" in lines[0]
+        assert "EUR" in lines[1]
+        assert "13.75" in lines[1]
+        assert "27.50" in lines[1]
+
+
+def test_trades_text_can_display_market_currency(monkeypatch, capsys) -> None:
+    class UsdTradesClient(FakeClient):
+        async def get_trades(
+            self,
+            from_date: object = None,
+            to_date: object = None,
+            *,
+            with_product_info: bool = False,
+        ) -> list[Transaction]:
+            trades = await super().get_trades(
+                from_date,
+                to_date,
+                with_product_info=with_product_info,
+            )
+            return [
+                replace(
+                    trade,
+                    total=25,
+                    total_in_base_currency=50,
+                    fx_rate=2,
+                    product=ProductInfo(
+                        id="42",
+                        name="Example Fund",
+                        isin="EXAMPLE",
+                        symbol="EXM",
+                        currency="USD",
+                        category="E",
+                        product_type_id=1,
+                        contract_size=1,
+                        active=True,
+                    ),
+                )
+                for trade in trades
+            ]
+
+    client = UsdTradesClient()
+    client._stored_session = _make_session()
+    install_fake(monkeypatch, client)
+
+    assert main(["trades", "--currency", "market"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].split()[-5:] == [
+        "USD",
+        "2.0000",
+        "12.50",
+        "25.00",
+        "0.50",
+    ]
+
+
 def test_transaction_commands_pass_dates_and_render_json(monkeypatch, capsys) -> None:
     client = FakeClient()
     client._stored_session = _make_session()
@@ -648,7 +968,8 @@ def test_transaction_commands_pass_dates_and_render_json(monkeypatch, capsys) ->
     )
 
     assert main(["trades"]) == 0
-    assert client.calls[-2][0] == "get_trades"
+    assert client.calls[-3][0] == "get_trades"
+    assert client.calls[-1][0] == "get_account_info"
     capsys.readouterr()
 
     assert main(["dividends"]) == 0

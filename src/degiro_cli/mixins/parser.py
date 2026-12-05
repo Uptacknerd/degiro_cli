@@ -71,6 +71,16 @@ class ParserMixin:
             "trades",
             help="show buy and sell transactions",
         )
+        for command in (portfolio, trades):
+            command.add_argument(
+                "--currency",
+                choices=("base", "market"),
+                default="base",
+                help=(
+                    "currency for monetary values in text output "
+                    "(default: base)"
+                ),
+            )
         dividends = commands.add_parser(
             "dividends",
             help="show dividend transactions",
